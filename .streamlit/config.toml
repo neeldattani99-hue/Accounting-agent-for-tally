@@ -1,0 +1,7 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+# only reachable from this computer
+address = "localhost"
+maxUploadSize = 50
