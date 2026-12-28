@@ -137,17 +137,15 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
             continue
         if seg == "EQ" and typ == "order":
             if cr and not dr:
-                res.error(src, f"EQ order with a Credit of {cr} on {d:%d-%m-%Y} looks like a SALE - no rule given "
-                               "for sales, so it is NOT booked.", d, cr)
+                res.doubt(src, d, narr, cr, "Cr (in)", "EQ order with a Credit looks like a SALE - no rule for sales")
+                res.error(src, f"DOUBTFUL - EQ order with a Credit of {cr} on {d:%d-%m-%Y} looks like a SALE - no rule "
+                               "given for sales, so it is NOT booked.", d, cr)
                 continue
             buys, problem = parse_purchases(r.get("stock"), r.get("buy_amount"))
             total_buy = sum((a for _, a in buys), ZERO)
             if problem or not buys:
-                v = Voucher("Journal", d, source=src, narration=f"EQUITY PURCHASE TO BE CLASSIFIED: {narr}")
-                v.debit(cfg.suspense_ledger, dr).credit(broker, dr)
-                res.vouchers.append(v)
-                res.masters[cfg.suspense_ledger] = "Suspense A/c"
-                res.error(src, f"{problem} - debit of {dr} posted to {cfg.suspense_ledger}.", d, dr)
+                res.doubt(src, d, narr, dr, "Dr (out)", f"EQ purchase: {problem}", to_text(r.get("stock")))
+                res.error(src, f"DOUBTFUL - not booked: {problem}.", d, dr)
                 continue
             brokerage = money(dr - total_buy)
             v = Voucher("Journal", d, source=src)
@@ -167,7 +165,8 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
                               f"{total_buy} - please check.", d, brokerage)
             continue
         if dr or cr:
-            res.error(src, f"No rule for Segment '{seg}' / Type '{typ}' ({narr}) - NOT booked.", d, cr - dr)
+            res.doubt(src, d, narr, cr - dr, "Dr (out)" if dr else "Cr (in)", f"No rule for Segment '{seg}' / Type '{typ}'")
+            res.error(src, f"DOUBTFUL - no rule for Segment '{seg}' / Type '{typ}' ({narr}) - NOT booked.", d, cr - dr)
 
     report = []
     for (y, mth), m in sorted(fo_months.items()):

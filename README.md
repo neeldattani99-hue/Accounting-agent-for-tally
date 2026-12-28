@@ -75,6 +75,21 @@ it goes to Suspense and is flagged, because it nearly always means a trade is mi
 Charges option: *one total in a charges ledger* (default) or *absorb*, which adds them to the cost of shares bought
 (buy-only days) or deducts them from the gain (days with sales).
 
+## Per-client runs, mapping and the doubtful list
+
+For repeat work, keep each client in `clients/<name>/` (copy `clients/_template/`): `client.json` (ledger names,
+FY, which file is which), `mapping.csv` (narration → ledger rules) and `inputs/`. Then:
+
+```bash
+python run_client.py clients/<name>
+```
+
+**Nothing is guessed.** A row is booked only if its ledger is in your Excel, or exactly one `sure` rule in
+`mapping.csv` matches it. Everything else (blank ledger and no rule, rules that disagree, Excel ledger that
+contradicts a rule, Upstox rows with no rule) is left out of the Tally file and listed in `*_DOUBTFUL.xlsx`.
+`clients/` is git-ignored except the template, because client data must not go to this public repository.
+The full procedure and rules are in `.claude/skills/tally-year-end/SKILL.md`.
+
 ## What you download
 
 * `*_ledger_masters.xml`: ledgers the tool creates, plus your ledger list (sidebar, columns `Ledger`, `Group`)
@@ -90,6 +105,9 @@ tally_agent/reader.py   finds header rows, maps columns, parses Indian dates & a
 tally_agent/bank.py     bank statements → Payment / Receipt / Contra
 tally_agent/loans.py    repayment schedules → principal / interest
 tally_agent/demat.py    broker ledger + P&L → journals, reconciliation
+tally_agent/upstox.py   Upstox ledger rules (FO monthly net, DP charges, purchases)
+tally_agent/mapping.py  narration → ledger rules, doubtful decisions
+run_client.py           run a client folder from client.json + mapping.csv
 tally_agent/tally_xml.py  Tally XML writer
 tally_agent/export.py   review workbook & download files
 samples/                sample inputs (python samples/make_samples.py regenerates them)

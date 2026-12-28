@@ -1,0 +1,4 @@
+pattern,match,direction,bank,ledger,voucher_type,status,notes
+SALARY,contains,Cr,,Salary Income,,doubtful,example only - change to sure once confirmed for this client
+DEBIT CARD ANNUAL FEE,contains,Dr,,BANK CHARGES,,sure,example
+INTEREST PAID TILL,contains,Cr,,Interest on Savings Bank,,sure,example - set the bank column if the client has several banks

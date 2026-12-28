@@ -10,3 +10,8 @@ Tally_FY*
 *_vouchers.xml
 *_ledger_masters.xml
 *_review.xlsx
+
+# client data is private: only the template is committed
+clients/*
+!clients/_template/
+!clients/_template/**

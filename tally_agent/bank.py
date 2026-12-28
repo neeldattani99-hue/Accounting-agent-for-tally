@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from .core import ZERO, Result, Voucher
 from .loans import LoanSchedule, match_instalment
+from .mapping import Rule, decide
 from .reader import BANK_FIELDS, BANK_REQUIRED, read_table, to_amount, to_date, to_text
 
 VCH_TYPES = {"payment": "Payment", "receipt": "Receipt", "contra": "Contra", "journal": "Journal",
@@ -24,9 +25,12 @@ VCH_TYPES = {"payment": "Payment", "receipt": "Receipt", "contra": "Contra", "jo
 
 def process_bank(file, bank_ledger: str, fy_start: date, fy_end: date, *, contra_ledgers=(),
                  loans: list[LoanSchedule] = (), suspense_ledger="Suspense A/c", sheet=None,
-                 overrides=None, bank_group="Bank Accounts", uploaded_banks=()) -> Result:
+                 overrides=None, bank_group="Bank Accounts", uploaded_banks=(),
+                 rules: list[Rule] = ()) -> Result:
     """uploaded_banks: ledger names of the OTHER bank statements processed in the same run. A transfer between
-    two uploaded banks appears in both statements; it is booked once, from the paying bank's side only."""
+    two uploaded banks appears in both statements; it is booked once, from the paying bank's side only.
+    rules: narration -> ledger mapping rules (see mapping.py). A row whose ledger is not certain is NOT booked: it goes
+    to res.doubtful. Nothing is ever guessed or parked in Suspense."""
     res = Result()
     res.masters[bank_ledger] = bank_group
     df, mapping = read_table(file, BANK_FIELDS, BANK_REQUIRED, sheet, overrides)
@@ -83,11 +87,15 @@ def process_bank(file, bank_ledger: str, fy_start: date, fy_end: date, *, contra
         if not (fy_start <= d <= fy_end):
             res.warn(src, f"Date {d:%d-%m-%Y} is outside the financial year - still included.", d, amount)
 
-        ledger = to_text(r.get("ledger"))
-        if not ledger:
-            ledger = suspense_ledger
-            res.masters.setdefault(suspense_ledger, "Suspense A/c")
-            res.error(src, f"No ledger given - posted to '{suspense_ledger}'. Narration: {narration}", d, amount)
+        excel_ledger = to_text(r.get("ledger"))
+        dec = decide(list(rules), narration, money_out, bank_ledger, excel_ledger)
+        if dec.ledger is None:
+            res.doubt(src, d, narration, amount, "Dr (out)" if money_out else "Cr (in)", dec.reason, dec.suggestion)
+            res.error(src, f"DOUBTFUL - not booked: {dec.reason}. Narration: {narration}", d, amount)
+            continue
+        ledger = dec.ledger
+        if dec.source == "mapping":
+            res.warn(src, f"Ledger blank in Excel; filled as '{ledger}' from {dec.reason}.", d, amount)
         if ledger.strip().lower() == bank_ledger.strip().lower():
             res.error(src, "Ledger is the bank ledger itself - skipped.", d, amount)
             continue
@@ -97,7 +105,7 @@ def process_bank(file, bank_ledger: str, fy_start: date, fy_end: date, *, contra
                           "statement (withdrawal side) to avoid a duplicate Contra.", d, amount)
             continue
 
-        vtype = VCH_TYPES.get(to_text(r.get("vch_type")).lower())
+        vtype = VCH_TYPES.get(to_text(r.get("vch_type")).lower()) or VCH_TYPES.get(dec.voucher_type.lower())
         if not vtype:
             if ledger.lower() in contra:
                 vtype = "Contra"

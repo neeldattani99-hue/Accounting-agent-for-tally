@@ -75,10 +75,12 @@ def test_bank_voucher_types():
     assert types[0] == ("Payment", {"Rent": D("1000.00"), "HDFC Bank": D("-1000.00")})
     assert types[1] == ("Receipt", {"HDFC Bank": D("5000.00"), "ABC Traders": D("-5000.00")})
     assert types[2][0] == "Contra"
-    assert types[3] == ("Payment", {"Suspense A/c": D("50.00"), "HDFC Bank": D("-50.00")})
-    assert types[4][0] == "Contra"  # other uploaded bank
-    assert types[5][0] == "Journal"  # forced by Voucher Type column
-    assert any(i.level == "ERROR" and "No ledger" in i.message for i in res.issues)
+    assert types[3][0] == "Contra"  # other uploaded bank
+    assert types[4][0] == "Journal"  # forced by Voucher Type column
+    # blank ledger: never guessed, never parked in Suspense - listed as doubtful
+    assert len(res.vouchers) == 5
+    assert [x["Narration"] for x in res.doubtful] == ["unknown upi"]
+    assert not any("Suspense" in e.ledger for v in res.vouchers for e in v.entries)
 
 
 def test_interbank_transfer_booked_once():

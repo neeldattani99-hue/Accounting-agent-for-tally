@@ -12,7 +12,8 @@ import streamlit as st
 
 from tally_agent import (DematConfig, Result, build_outputs, process_bank, process_demat, read_schedule,
                          schedule_vouchers, unused_emi_warnings)
-from tally_agent.export import issues_frame, summary_frame, vouchers_frame
+from tally_agent.export import doubtful_frame, issues_frame, summary_frame, vouchers_frame
+from tally_agent.mapping import load_mapping
 from tally_agent.upstox import UPSTOX_FIELDS, UpstoxConfig, process_upstox
 from tally_agent.reader import (BANK_FIELDS, DEMAT_LEDGER_FIELDS, LOAN_FIELDS, PNL_FIELDS, detect, list_sheets,
                                 read_masters)
@@ -82,6 +83,10 @@ with st.sidebar:
     st.caption("Excel with two columns: **Ledger**, **Group**. These ledgers are added to the masters file so "
                "the import does not fail on a missing ledger.")
     masters_file = st.file_uploader("Ledger list", type=["xlsx", "xls", "csv"], key="masters")
+    st.subheader("Narration → ledger mapping (optional)")
+    st.caption("The client's mapping.csv. Rows with a blank ledger are filled only by a 'sure' rule; anything "
+               "uncertain is NOT booked and goes to the Doubtful list.")
+    map_file = st.file_uploader("mapping.csv", type=["csv"], key="mapcsv")
 
 tab_bank, tab_loan, tab_demat, tab_help = st.tabs(
     ["1 · Bank statements", "2 · Loan schedules", "3 · Demat / broker", "How to import into Tally"])
@@ -227,6 +232,7 @@ if st.button("⚙️ Generate Tally files", type="primary", use_container_width=
             else:
                 res.extend(schedule_vouchers(sched, s["mode"], s["bank"]))
 
+        rules = load_mapping(map_file) if map_file else []
         contra = [c.strip() for c in contra_text.split(",")]
         all_banks = [b["ledger"] for b in bank_specs]
         for b in bank_specs:
@@ -235,7 +241,7 @@ if st.button("⚙️ Generate Tally files", type="primary", use_container_width=
                 st.stop()
             res.extend(process_bank(b["file"], b["ledger"], fy_start, fy_end, contra_ledgers=contra,
                                     loans=schedules_for_bank, suspense_ledger=suspense, sheet=b["sheet"],
-                                    overrides=b["overrides"], uploaded_banks=all_banks))
+                                    overrides=b["overrides"], uploaded_banks=all_banks, rules=rules))
         if schedules_for_bank:
             if bank_specs:
                 res.extend(unused_emi_warnings(schedules_for_bank))
@@ -261,7 +267,7 @@ if st.button("⚙️ Generate Tally files", type="primary", use_container_width=
         st.error(f"❌ {e}")
         st.stop()
 
-    if not res.vouchers:
+    if not res.vouchers and not res.doubtful:
         st.info("Nothing to generate yet - upload at least one file.")
         st.stop()
 
@@ -290,7 +296,11 @@ if "files" in st.session_state:
     for col, (n, b) in zip(cols, files.items()):
         col.download_button(n, b, n)
 
-    t1, t2, t3, t4 = st.tabs(["Exceptions", "Vouchers", "Summary", "Reconciliations"])
+    if res.doubtful:
+        st.warning(f"{len(res.doubtful)} doubtful entr{'y' if len(res.doubtful) == 1 else 'ies'} NOT booked - "
+                   "see the Doubtful tab. Fill the ledger in your Excel or add a rule to mapping.csv and generate again.")
+    t0, t1, t2, t3, t4 = st.tabs(["Doubtful", "Exceptions", "Vouchers", "Summary", "Reconciliations"])
+    t0.dataframe(doubtful_frame(res), use_container_width=True, hide_index=True)
     t1.dataframe(issues_frame(res), use_container_width=True, hide_index=True)
     t2.dataframe(vouchers_frame(res), use_container_width=True, hide_index=True)
     t3.dataframe(summary_frame(res), use_container_width=True, hide_index=True)

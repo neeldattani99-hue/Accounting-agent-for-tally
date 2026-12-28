@@ -96,6 +96,14 @@ class Result:
     masters: dict[str, str] = field(default_factory=dict)
     # extra report tables: sheet name -> pandas DataFrame
     reports: dict = field(default_factory=dict)
+    # entries NOT booked because the ledger is not certain: listed for the user to decide
+    doubtful: list = field(default_factory=list)
+
+    def doubt(self, source, d, narration, amount, direction, reason, suggestion=""):
+        self.doubtful.append({"Source": source, "Date": d, "Narration": narration,
+                              "Amount": float(amount) if amount is not None else None, "Dr/Cr": direction,
+                              "Why doubtful": reason, "Suggested ledger (NOT used)": suggestion,
+                              "Ledger (fill in)": ""})
 
     def error(self, source, message, d=None, amount=None):
         self.issues.append(Issue("ERROR", source, message, d, amount))
@@ -106,6 +114,7 @@ class Result:
     def extend(self, other: "Result") -> "Result":
         self.vouchers += other.vouchers
         self.issues += other.issues
+        self.doubtful += other.doubtful
         for k, v in other.masters.items():
             self.masters.setdefault(k, v)
         for k, v in other.reports.items():

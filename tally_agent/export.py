@@ -29,11 +29,21 @@ def issues_frame(res: Result) -> pd.DataFrame:
                         columns=["Level", "Source", "Date", "Amount", "Message"])
 
 
+DOUBTFUL_COLS = ["Source", "Date", "Narration", "Amount", "Dr/Cr", "Why doubtful", "Suggested ledger (NOT used)",
+                 "Ledger (fill in)"]
+
+
+def doubtful_frame(res: Result) -> pd.DataFrame:
+    return pd.DataFrame(res.doubtful, columns=DOUBTFUL_COLS)
+
+
 def summary_frame(res: Result) -> pd.DataFrame:
     by_type = Counter(v.vch_type for v in res.vouchers)
     rows = [{"Item": f"{t} vouchers", "Value": n} for t, n in sorted(by_type.items())]
     rows += [
         {"Item": "Total vouchers", "Value": len(res.vouchers)},
+        {"Item": "DOUBTFUL entries (not booked - decide the ledger)", "Value": len(res.doubtful)},
+        {"Item": "Doubtful amount (total)", "Value": sum(abs(x["Amount"] or 0) for x in res.doubtful)},
         {"Item": "Errors (please fix / review Suspense)", "Value": sum(i.level == "ERROR" for i in res.issues)},
         {"Item": "Warnings (posted, please review)", "Value": sum(i.level == "WARNING" for i in res.issues)},
         {"Item": "Ledgers used", "Value": len(res.ledgers_used())},
@@ -56,8 +66,8 @@ def ledgers_frame(res: Result) -> pd.DataFrame:
 def review_workbook(res: Result) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
-        sheets = {"Summary": summary_frame(res), "Exceptions": issues_frame(res), "Vouchers": vouchers_frame(res),
-                  "Ledgers": ledgers_frame(res)}
+        sheets = {"Summary": summary_frame(res), "Doubtful entries": doubtful_frame(res),
+                  "Exceptions": issues_frame(res), "Vouchers": vouchers_frame(res), "Ledgers": ledgers_frame(res)}
         for name, data in res.reports.items():
             sheets[name[:31]] = pd.DataFrame(data) if isinstance(data, list) else data
         for name, df in sheets.items():

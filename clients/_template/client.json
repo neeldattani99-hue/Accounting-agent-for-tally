@@ -1,0 +1,18 @@
+{
+  "client": "Client Name",
+  "fy": "2026-27",
+  "company": "",
+  "mapping": "mapping.csv",
+  "banks": [
+    {"file": "inputs/*Bank_Statement*", "ledger": "BANK LEDGER NAME EXACTLY AS IN TALLY", "label": "Bank"}
+  ],
+  "contra_ledgers": ["Cash"],
+  "loans": [],
+  "upstox": {
+    "file": "inputs/*Upstox*",
+    "broker_ledger": "RKSV Securities Pvt Ltd (Upstox)",
+    "fno_ledger": "F&O Turnover",
+    "demat_charges_ledger": "DEMAT Account Charges",
+    "brokerage_ledger": "Brokerage on Purchase of Equity Shares"
+  }
+}
