@@ -13,6 +13,7 @@ import streamlit as st
 from tally_agent import (DematConfig, Result, build_outputs, process_bank, process_demat, read_schedule,
                          schedule_vouchers, unused_emi_warnings)
 from tally_agent.export import issues_frame, summary_frame, vouchers_frame
+from tally_agent.upstox import UPSTOX_FIELDS, UpstoxConfig, process_upstox
 from tally_agent.reader import (BANK_FIELDS, DEMAT_LEDGER_FIELDS, LOAN_FIELDS, PNL_FIELDS, detect, list_sheets,
                                 read_masters)
 
@@ -184,6 +185,26 @@ with tab_demat:
         transfer_bank = c2.text_input(
             "Book fund transfers here against bank ledger (leave blank if they are in your bank statement)", "")
 
+    st.divider()
+    st.subheader("Upstox ledger (your rules)")
+    st.markdown(
+        "Upload the Upstox ledger with **Stock name** and **Buy Amount** columns filled in for EQ purchases. "
+        "FO *Order* rows are netted per month (margins ignored); EQ *Journal voucher* rows go to demat charges; "
+        "EQ *Order* rows become stock purchases with brokerage as the balancing figure. Journals are dated by "
+        "Trade Date (F&O on the month end).")
+    up_file = st.file_uploader("Upstox ledger", type=["xlsx", "xls", "csv"], key="upx")
+    if up_file:
+        up_sheet = sheet_picker(up_file, "upxs")
+        up_ov = mapping_editor(up_file, UPSTOX_FIELDS, "upxmap", up_sheet)
+        u = UpstoxConfig()
+        c1, c2 = st.columns(2)
+        up_cfg = UpstoxConfig(
+            broker_ledger=c1.text_input("Upstox ledger", u.broker_ledger),
+            fno_ledger=c1.text_input("F&O ledger", u.fno_ledger, key="upxfno"),
+            demat_charges_ledger=c2.text_input("Demat charges ledger", u.demat_charges_ledger),
+            brokerage_ledger=c2.text_input("Brokerage ledger", u.brokerage_ledger),
+            suspense_ledger=suspense)
+
 # ------------------------------------------------------------------ help
 with tab_help:
     st.markdown(Path(__file__).with_name("IMPORT_STEPS.md").read_text(encoding="utf-8"))
@@ -234,6 +255,8 @@ if st.button("⚙️ Generate Tally files", type="primary", use_container_width=
                                      pnl_overrides=pnl_ov))
         elif pnl_file:
             st.warning("A P&L statement needs the broker ledger too - demat part skipped.")
+        if up_file:
+            res.extend(process_upstox(up_file, fy_start, fy_end, up_cfg, up_sheet, up_ov))
     except Exception as e:
         st.error(f"❌ {e}")
         st.stop()

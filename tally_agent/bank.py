@@ -42,11 +42,18 @@ def process_bank(file, bank_ledger: str, fy_start: date, fy_end: date, *, contra
     count_in = count_out = 0
     total_in = total_out = ZERO
 
+    seen_data = False
     for _, r in df.iterrows():
         row = int(r["_row"])
         src = f"{name} row {row}"
+        raw_date = to_text(r["date"])
+        # end of the transaction table: footer separator line or summary block (e.g. HDFC)
+        if seen_data and (raw_date.startswith("***") or "statement summary" in raw_date.lower()):
+            break
         d = to_date(r["date"])
         narration = to_text(r.get("narration"))
+        if d is not None:
+            seen_data = True
         if d is None:
             if narration and any(k in narration.lower() for k in ("opening", "closing", "total")):
                 continue

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import io
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -97,7 +98,14 @@ def _load_raw(file, sheet=None) -> pd.DataFrame:
     if name.endswith(".csv"):
         if hasattr(file, "seek"):
             file.seek(0)
-        return pd.read_csv(file, header=None, dtype=object, skip_blank_lines=False)
+        # rows of different lengths are normal (title lines above the table), so read with the csv module
+        import csv as _csv
+        raw = file.read() if hasattr(file, "read") else open(file, "rb").read()
+        text = raw.decode("utf-8-sig", errors="replace") if isinstance(raw, bytes) else raw
+        rows = list(_csv.reader(io.StringIO(text)))
+        width = max((len(r) for r in rows), default=0)
+        return pd.DataFrame([[c if c != "" else None for c in r] + [None] * (width - len(r)) for r in rows],
+                            dtype=object)
     if hasattr(file, "seek"):
         file.seek(0)
     return pd.read_excel(file, sheet_name=sheet if sheet is not None else 0, header=None, dtype=object)
@@ -162,7 +170,7 @@ def to_date(x) -> date | None:
         return x.date()
     if isinstance(x, date):
         return x
-    if isinstance(x, (int, float)) and 20000 < x < 80000:  # Excel serial date
+    if isinstance(x, (int, float)) and float(x).is_integer() and 20000 < x < 80000:  # Excel serial date
         return (pd.Timestamp("1899-12-30") + pd.Timedelta(days=int(x))).date()
     s = str(x).strip()
     if not s:
