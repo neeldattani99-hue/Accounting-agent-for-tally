@@ -65,3 +65,13 @@ def test_bank_with_mapping():
     res = process_bank(stmt, "HDFC Bank", FS, FE, rules=rules())
     assert [(v.vch_type, v.party_ledger) for v in res.vouchers] == [("Receipt", "Salary Income"), ("Contra", None)]
     assert len(res.doubtful) == 1 and res.doubtful[0]["Suggested ledger (NOT used)"] == "Dividend on Shares"
+
+
+def test_decisions_fill_blank_rows_only_for_that_row():
+    stmt = io.BytesIO(b"Date,Narration,Withdrawal,Deposit,Ledger\n"
+                      b"01/04/2026,UNKNOWN PAYEE,100,,\n"
+                      b"02/04/2026,UNKNOWN PAYEE,200,,\n")
+    stmt.name = "s.csv"
+    res = process_bank(stmt, "HDFC Bank", FS, FE, rules=rules(), decisions={"Bank (HDFC Bank) row 2": "Rent"})
+    assert [(v.party_ledger, v.total_dr) for v in res.vouchers] == [("Rent", 100)]
+    assert len(res.doubtful) == 1  # the second, identical-looking row is NOT assumed

@@ -26,11 +26,13 @@ VCH_TYPES = {"payment": "Payment", "receipt": "Receipt", "contra": "Contra", "jo
 def process_bank(file, bank_ledger: str, fy_start: date, fy_end: date, *, contra_ledgers=(),
                  loans: list[LoanSchedule] = (), suspense_ledger="Suspense A/c", sheet=None,
                  overrides=None, bank_group="Bank Accounts", uploaded_banks=(),
-                 rules: list[Rule] = ()) -> Result:
+                 rules: list[Rule] = (), decisions: dict | None = None) -> Result:
     """uploaded_banks: ledger names of the OTHER bank statements processed in the same run. A transfer between
     two uploaded banks appears in both statements; it is booked once, from the paying bank's side only.
     rules: narration -> ledger mapping rules (see mapping.py). A row whose ledger is not certain is NOT booked: it goes
-    to res.doubtful. Nothing is ever guessed or parked in Suspense."""
+    to res.doubtful. Nothing is ever guessed or parked in Suspense.
+    decisions: {"Bank (<ledger>) row N": ledger} - the user's answers from the doubtful list, used exactly like a
+    ledger typed in the Excel (so a 'sure' mapping rule that disagrees still makes the row doubtful)."""
     res = Result()
     res.masters[bank_ledger] = bank_group
     df, mapping = read_table(file, BANK_FIELDS, BANK_REQUIRED, sheet, overrides)
@@ -87,7 +89,7 @@ def process_bank(file, bank_ledger: str, fy_start: date, fy_end: date, *, contra
         if not (fy_start <= d <= fy_end):
             res.warn(src, f"Date {d:%d-%m-%Y} is outside the financial year - still included.", d, amount)
 
-        excel_ledger = to_text(r.get("ledger"))
+        excel_ledger = to_text(r.get("ledger")) or (decisions or {}).get(src, "")
         dec = decide(list(rules), narration, money_out, bank_ledger, excel_ledger)
         if dec.ledger is None:
             res.doubt(src, d, narration, amount, "Dr (out)" if money_out else "Cr (in)", dec.reason, dec.suggestion)

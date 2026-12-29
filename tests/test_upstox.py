@@ -58,7 +58,8 @@ def test_eq_charges_and_purchases():
 def test_sale_not_booked_and_flagged():
     res = run()
     assert date(2026, 5, 28) not in {v.date for v in res.vouchers}
-    assert any(i.level == "ERROR" and "SALE" in i.message for i in res.issues)
+    assert [x["Why doubtful"] for x in res.doubtful if "SALE" in x["Why doubtful"]] == [
+        "EQ SALE: no realised P&L statement given, so the FIFO cost is unknown"]
 
 
 def test_partial_month_flagged():
@@ -70,3 +71,68 @@ def test_parse_purchases_mismatch():
     _, problem = parse_purchases("A SHARE", "B SHARE - 100")
     assert problem and "not in the Stock name" in problem
     assert parse_purchases("A SHARE", 100) == ([("A SHARE", D("100.00"))], None)
+
+
+# ---------------------------------------------------------------- sales with a realised P&L
+SALE_LEDGER = '''Wallet,Trade Date,Settlement Date,Exchange,Segment,Type,Narration,Debit,Credit,Closing Balance,Stock Name,Buy Amount,Sell Amount
+Trading,2026-04-10,2026-04-11,NSE,EQ,Order,BILL POSTING,1001,–,0,ABC SHARE,1000,
+Trading,2026-04-20,2026-04-21,NSE,EQ,Order,BILL POSTING,2002,–,0,ABC SHARE,2000,
+Trading,2026-05-10,2026-05-11,NSE,EQ,Order,BILL POSTING,–,3594,0,ABC SHARE,,3600
+Trading,2026-06-10,2026-06-11,NSE,EQ,Order,BILL POSTING,–,895,0,XYZ SHARE,,900
+Trading,2026-07-05,2026-07-05,FON,FO,Fund transfer,Funds added to your trading wallet,–,5000,0,,,
+Trading,2026-07-06,2026-07-06,FON,FO,Debit Note,Being Interest charged towards Cash Shortage,10,–,0,,,
+Trading,2026-07-07,2026-07-07,FON,FO,Debit Note,Being Interest charged towards Cash Shortage,15,–,0,,,
+'''
+PNL = '''Realised P&L Details
+Scrip Name,Symbol,Qty,Buy Date,Buy Amt,Sell Date,Sell Amt,Total PL
+ABC,ABC,10,2026-04-10,1000,2026-05-10,1200,200
+ABC,ABC,10,2026-04-20,2000,2026-05-10,2400,400
+XYZ,XYZ,5,2025-01-15,1000,2026-06-10,900,-100
+'''
+
+
+def f(text, name):
+    b = io.BytesIO(text.encode())
+    b.name = name
+    return b
+
+
+def run_sales(pnl=PNL, **kw):
+    return process_upstox(f(SALE_LEDGER, "l.csv"), FS, FE, pnl_file=f(pnl, "p.csv"), **kw)
+
+
+def test_sale_profit_fifo_cost_and_balancing_brokerage():
+    res = run_sales()
+    v = next(v for v in res.vouchers if v.date == date(2026, 5, 10))
+    assert ent(v) == {"RKSV Securities Pvt Ltd (Upstox)": D("3594.00"), "Brokerage on Purchase of Equity Shares": D("6.00"),
+                      "ABC SHARE": D("-3000.00"), "Profit on Sale of Shares": D("-600.00")}
+    assert [r["Status"] for r in res.reports["Upstox FIFO lot check"] if r["Stock ledger"] == "ABC SHARE"] == ["OK", "OK"]
+
+
+def test_sale_loss_debits_profit_ledger():
+    res = run_sales()
+    v = next(v for v in res.vouchers if v.date == date(2026, 6, 10))
+    assert ent(v) == {"RKSV Securities Pvt Ltd (Upstox)": D("895.00"), "Brokerage on Purchase of Equity Shares": D("5.00"),
+                      "Profit on Sale of Shares": D("100.00"), "XYZ SHARE": D("-1000.00")}
+
+
+def test_net_of_charges_pnl_is_doubtful():
+    res = run_sales(PNL.replace("1200,200", "1200,195"))
+    assert date(2026, 5, 10) not in {v.date for v in res.vouchers}
+    assert any("net of charges" in x["Why doubtful"] for x in res.doubtful)
+
+
+def test_missing_cost_is_doubtful():
+    res = run_sales(PNL.replace("XYZ,XYZ,5,2025-01-15,1000,2026-06-10", "XYZ,XYZ,5,2025-01-15,,2026-06-10"))
+    assert any("cost" in x["Why doubtful"].lower() for x in res.doubtful)
+
+
+def test_transfers_skipped_and_unknown_grouped_then_decided():
+    res = run_sales()
+    assert len(res.reports["Upstox fund transfers"]) == 1
+    groups = [x for x in res.doubtful if "Debit Note" in x["Source"]]
+    assert len(groups) == 1 and groups[0]["Amount"] == -25.0
+    res2 = run_sales(decisions={groups[0]["Source"]: "Interest on Delayed Payment"})
+    v = next(v for v in res2.vouchers if v.date == date(2026, 7, 31))
+    assert ent(v) == {"Interest on Delayed Payment": D("25.00"), "RKSV Securities Pvt Ltd (Upstox)": D("-25.00")}
+    assert not [x for x in res2.doubtful if "Debit Note" in x["Source"]]

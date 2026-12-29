@@ -23,6 +23,12 @@ Doubtful means: blank ledger with no rule, only `doubtful` rules match, several 
 Excel ledger contradicts a `sure` rule, an Upstox row with no rule (e.g. an EQ sale), or a stock purchase whose
 names/amounts can't be read.
 
+**Answers come back as `decisions.xlsx`:** the user fills the *Ledger (fill in)* column of `*_DOUBTFUL.xlsx`
+and saves it in the client folder as `decisions.xlsx`. Each answer applies to **that exact row/group only**
+(matched by the *Source* column) and is treated like a ledger typed in the Excel. Turning an answer into a
+general rule needs the user's word (then add it to mapping.csv). Until the doubtful list is cleared, advise the
+user to wait before importing, so the client's vouchers go into Tally once, not twice.
+
 When you, Claude, think you know the ledger but the user hasn't confirmed it: add it as a `doubtful` rule
 (suggestion only), never as `sure`. Promote a rule to `sure` only when the user has labelled such rows or
 confirmed it. Write who/what confirmed it in `notes`.
@@ -83,7 +89,23 @@ All **Journal**, dated by **Trade Date**. Ledgers come from `client.json`.
 - **EQ / Order** with a Debit (purchase) → Dr stock ledger (column *Stock name*) with *Buy Amount*,
   Cr Upstox with the Debit, Dr Brokerage on Purchase of Equity Shares = balancing figure.
   Several stocks in one bill: one name per line in *Stock name*, *Buy Amount* as lines `NAME - 49,757.50`.
-- **EQ / Order with a Credit (sale)** and any other Segment/Type → doubtful (no rule given yet).
+- **EQ / Order with a Credit (sale)**, only with the realised P&L statement (`pnl_file` in client.json):
+  Dr Upstox with the ledger Credit, Cr stock ledger with the **FIFO cost** = total *Buy Amt* of the P&L lots
+  sold that day (never the sale value), Cr *Profit on Sale of Shares* with *Total PL* (Dr if a loss),
+  Dr brokerage ledger = balancing figure. One profit ledger and one brokerage ledger: charges are not split.
+  - The ledger row says which stock (*Stock Name*) and, ideally, *Sell Amount*; that amount links it to the
+    P&L scrip. No sure link, cost missing, or no P&L → doubtful.
+  - **Charges counted once:** each lot's *Total PL* must equal *Sell Amt − Buy Amt* (gross). Upstox's report
+    shows charges separately (Gross P&L vs Net P&L), so this holds; if a report's PL is net, the sale is doubtful.
+  - **FIFO check:** every lot bought this FY must match a purchase booked from the ledger (report sheet
+    *Upstox FIFO lot check*). Lots bought before the FY take their cost from the P&L.
+  - The P&L split into STCG/LTCG/intraday is NOT used: the user books one *Profit on Sale of Shares* ledger.
+- **Fund transfers** (Fund transfer, Payment entry (Withdrawal), Quarterly settlement) are not booked from
+  Upstox: the bank statement books them against the Upstox ledger. `run_client.py` checks that every Upstox
+  pay-in/pay-out has the same amount in the bank within 3 days, and vice versa (*Upstox vs bank transfers*).
+- Any other Segment/Type (e.g. FO *Debit Note*: interest on cash shortage, RMS square-off) → doubtful,
+  **grouped per month and type** so one answer covers the group. Once the user names a ledger, add a
+  `type_rules` entry to client.json (`segment`, `type`, `narration_contains`, `ledger`, `monthly`).
 - A month the ledger doesn't cover to its last day is **incomplete**: its vouchers go to a separate
   `..._PARTIAL_HOLD` file, which the user should not import; redo it when the full ledger arrives.
 - Upstox fund transfers come through the bank statement (ledger = broker), not from here.
@@ -97,6 +119,9 @@ broker tie-out. Implausible differences go to Suspense with an error: review the
 1. `python -m pytest -q` passes.
 2. Bank totals out/in equal the statement's own summary (Debits / Credits, Dr/Cr count). Say so explicitly.
 3. Every FO month net re-computed independently from the raw sheet (pandas sum of Order rows) matches.
+   For bank: booked + doubtful together equal the statement's Debits / Credits.
+   For Upstox: every ledger row is used, ignored (margins) or doubtful (*Upstox rows used*); sales tie to the
+   P&L; FIFO lots tie to purchases; transfers tie to the bank.
 4. Every XML parses; every voucher balances (the writer refuses unbalanced vouchers).
 5. Doubtful list is empty, or every item is shown to the user with its reason. Warnings like
    "filled from mapping line N" are listed so the user sees which ledgers came from rules, not from their Excel.
@@ -113,4 +138,8 @@ Re-importing duplicates vouchers: delete/restore first. Details in `IMPORT_STEPS
 - Charges on F&O are not split; the net bill amount is P&L (user's instruction).
 - F&O monthly JE date = month end (Claude's default; the user did not object).
 - Client ledgers already exist in Tally → no masters file, no auto-created ledgers.
-- Partial months are held back rather than booked and re-done later.
+- Partial months are held back rather than booked and re-done later. "Partial" is judged from the last
+  transaction in the ledger, so a quiet month after it (e.g. last entry on the 5th) is also held: ask the user.
+- Client-specific choices (which brokerage ledger, profit ledger, etc.) live in that client's client.json,
+  never in this public file. Typical: one brokerage ledger for purchases and sales, one *Profit on Sale of
+  Shares* ledger, no split of STT/GST/turnover; bank books only broker pay-in/pay-out, broker files book trades.

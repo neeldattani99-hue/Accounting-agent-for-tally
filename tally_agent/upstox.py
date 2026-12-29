@@ -16,7 +16,18 @@ EQ segment
     Several stocks in one bill: put one stock per line in 'Stock name' and write
     'Buy Amount' as lines of 'STOCK NAME - 49,757.50'.
 
-Anything else (EQ sales, unknown types) is not booked and is listed as an error.
+  - Type 'Order' with a Credit (SALE), only when the broker's realised P&L statement is given:
+        Dr Broker with the Credit, Cr <Stock name> with the FIFO cost (total Buy Amt of the P&L lots
+        sold that day), Cr Profit on Sale of Shares with Total PL (Dr if a loss),
+        Dr Brokerage = balancing figure.
+    The P&L's Total PL must be GROSS (= Sell Amt - Buy Amt); if it is net of charges the sale is doubtful,
+    so charges are never counted twice.
+
+Fund transfers (Funds added, withdrawals, quarterly settlement) are NOT booked here: they come from the
+bank statement with the broker ledger. They are listed so they can be cross-checked with the bank.
+
+Anything else (unknown types, sales without a P&L, costs that can't be found) is not booked: it goes to
+the doubtful list, grouped per month and type. Add a 'type_rules' entry in client.json to book it.
 """
 from __future__ import annotations
 
@@ -39,7 +50,21 @@ UPSTOX_FIELDS = {
     "credit": ["credit", "creditamount", "cr"],
     "stock": ["stockname", "stock", "scrip", "scripname"],
     "buy_amount": ["buyamount", "buyvalue", "purchaseamount"],
+    "sell_amount": ["sellamount", "sellvalue", "saleamount", "salevalue"],
 }
+
+UPSTOX_PNL_FIELDS = {
+    "symbol": ["symbol", "scripname", "scrip", "stockname"],
+    "qty": ["qty", "quantity"],
+    "buy_date": ["buydate"],
+    "buy_amt": ["buyamt", "buyamount", "buyvalue"],
+    "sell_date": ["selldate"],
+    "sell_amt": ["sellamt", "sellamount", "sellvalue"],
+    "total_pl": ["totalpl", "realisedpl", "realizedpl", "pl", "pnl"],
+}
+UPSTOX_PNL_REQUIRED = ["symbol", "buy_amt", "sell_date", "sell_amt", "total_pl"]
+
+TRANSFER_TYPES = ("fund transfer", "withdrawal", "quarterly settlement", "payout", "pay in", "payin")
 UPSTOX_REQUIRED = ["date", "segment", "type", "debit", "credit"]
 
 
@@ -52,6 +77,12 @@ class UpstoxConfig:
     suspense_ledger: str = "Suspense A/c"
     fno_narration: str = "BEING PROFIT/(LOSS) ON FUTURES AND OPTIONS RECORDED FOR THE MONTH OF {month}"
     brokerage_limit_pct: Decimal = Decimal("1.0")  # brokerage above this % of buy value is flagged
+    profit_ledger: str = "Profit on Sale of Shares"
+    sale_brokerage_ledger: str = ""  # blank = same as brokerage_ledger
+    # extra rules for other Segment/Type rows, e.g.
+    # {"segment": "FO", "type": "Debit Note", "narration_contains": "Cash Shortage",
+    #  "ledger": "Interest on Delayed Payment", "monthly": true}
+    type_rules: tuple = ()
 
 
 _LINE = re.compile(r"^(?P<name>.*?)\s*[-–:=]\s*(?:rs\.?|₹|inr)?\s*(?P<amt>\(?[\d,]+(?:\.\d+)?\)?)\s*$", re.I)
@@ -91,13 +122,57 @@ def month_end(d: date) -> date:
     return date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
 
 
+@dataclass
+class Lot:
+    symbol: str
+    qty: Decimal
+    buy_date: date | None
+    buy_amt: Decimal
+    sell_date: date
+    sell_amt: Decimal
+    total_pl: Decimal
+    row: int
+    used: bool = False
+
+
+def read_upstox_pnl(file, sheet=None) -> list[Lot]:
+    df, _ = read_table(file, UPSTOX_PNL_FIELDS, UPSTOX_PNL_REQUIRED, sheet)
+    lots = []
+    for _, r in df.iterrows():
+        sd = to_date(r.get("sell_date"))
+        sym = to_text(r.get("symbol"))
+        if sd is None or not sym:
+            continue
+        lots.append(Lot(sym, to_amount(r.get("qty")), to_date(r.get("buy_date")), abs(to_amount(r.get("buy_amt"))),
+                        sd, abs(to_amount(r.get("sell_amt"))), to_amount(r.get("total_pl")), int(r["_row"])))
+    return lots
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", s.upper())
+
+
+def _match_rule(cfg, seg, typ, narr):
+    for rule in cfg.type_rules:
+        if rule.get("segment", "").upper() == seg and rule.get("type", "").lower() == typ and \
+                rule.get("narration_contains", "").lower() in narr.lower():
+            return rule
+    return None
+
+
 def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None = None, sheet=None,
-                   overrides=None) -> Result:
+                   overrides=None, pnl_file=None, pnl_sheet=None, decisions: dict | None = None) -> Result:
     cfg = cfg or UpstoxConfig()
     res = Result()
     broker = cfg.broker_ledger
     df, mapping = read_table(file, UPSTOX_FIELDS, UPSTOX_REQUIRED, sheet, overrides)
 
+    lots = read_upstox_pnl(pnl_file, pnl_sheet) if pnl_file is not None else None
+    sale_brok = cfg.sale_brokerage_ledger or cfg.brokerage_ledger
+    purchases: dict[tuple[str, date], Decimal] = defaultdict(lambda: ZERO)  # (stock ledger, date) -> buy amount
+    transfers, sale_report, fifo_report = [], [], []
+    unknown: dict[tuple, dict] = {}  # (seg, typ, narration head, year, month) -> totals
+    rule_months: dict[tuple, dict] = {}
     fo_months: dict[tuple[int, int], dict] = defaultdict(lambda: {"dr": ZERO, "cr": ZERO, "rows": 0})
     ignored = defaultdict(int)
     last_date = None
@@ -128,6 +203,25 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
             m["rows"] += 1
             counts["FO orders"] += 1
             continue
+        if any(t in typ for t in TRANSFER_TYPES):
+            transfers.append({"Date": d, "Type": to_text(r.get("type")), "Narration": narr,
+                              "To bank (Debit)": float(dr), "From bank (Credit)": float(cr), "Excel row": row})
+            counts["Fund transfers (from bank statement, not booked here)"] += 1
+            continue
+        rule = _match_rule(cfg, seg, typ, narr)
+        if rule:
+            if rule.get("monthly"):
+                key = (rule["ledger"], seg, typ, d.year, d.month)
+                g = rule_months.setdefault(key, {"net": ZERO, "rows": 0, "narr": narr})
+                g["net"] += cr - dr
+                g["rows"] += 1
+            else:
+                v = Voucher("Journal", d, narration=narr, source=src)
+                v.debit(rule["ledger"], dr - cr).credit(broker, dr - cr)
+                if v.entries:
+                    res.vouchers.append(v)
+            counts[f"{seg} / {to_text(r.get('type'))} -> {rule['ledger']}"] += 1
+            continue
         if seg == "EQ" and typ == "journal voucher":
             v = Voucher("Journal", d, narration=narr, source=src)
             v.debit(cfg.demat_charges_ledger, dr - cr).credit(broker, dr - cr)
@@ -137,9 +231,16 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
             continue
         if seg == "EQ" and typ == "order":
             if cr and not dr:
-                res.doubt(src, d, narr, cr, "Cr (in)", "EQ order with a Credit looks like a SALE - no rule for sales")
-                res.error(src, f"DOUBTFUL - EQ order with a Credit of {cr} on {d:%d-%m-%Y} looks like a SALE - no rule "
-                               "given for sales, so it is NOT booked.", d, cr)
+                v, problem = _sale(r, d, cr, lots, cfg, sale_brok, purchases, fy_start, sale_report, fifo_report, res, src)
+                if problem:
+                    for l in lots or []:  # the P&L lots of that day are covered by this doubtful line
+                        if l.sell_date == d:
+                            l.used = True
+                    res.doubt(src, d, narr, cr, "Cr (in)", f"EQ SALE: {problem}", to_text(r.get("stock")))
+                    res.error(src, f"DOUBTFUL - EQ sale of {cr} on {d:%d-%m-%Y} NOT booked: {problem}", d, cr)
+                else:
+                    res.vouchers.append(v)
+                    counts["EQ sales"] += 1
                 continue
             buys, problem = parse_purchases(r.get("stock"), r.get("buy_amount"))
             total_buy = sum((a for _, a in buys), ZERO)
@@ -151,6 +252,7 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
             v = Voucher("Journal", d, source=src)
             for name, amt in buys:
                 v.debit(name, amt)
+                purchases[(name.lower(), d)] += amt
             v.debit(cfg.brokerage_ledger, brokerage).credit(broker, dr)
             v.narration = ("BEING PURCHASE OF EQUITY SHARES - "
                            + ", ".join(f"{n} RS. {a:,.2f}" for n, a in buys)
@@ -164,9 +266,47 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
                 res.warn(src, f"Brokerage {brokerage} is more than {cfg.brokerage_limit_pct}% of the buy value "
                               f"{total_buy} - please check.", d, brokerage)
             continue
-        if dr or cr:
-            res.doubt(src, d, narr, cr - dr, "Dr (out)" if dr else "Cr (in)", f"No rule for Segment '{seg}' / Type '{typ}'")
-            res.error(src, f"DOUBTFUL - no rule for Segment '{seg}' / Type '{typ}' ({narr}) - NOT booked.", d, cr - dr)
+        if dr or cr:  # no rule: grouped per month & type, so one decision covers the group
+            key = (seg, to_text(r.get("type")), narr[:55], d.year, d.month)
+            g = unknown.setdefault(key, {"net": ZERO, "rows": []})
+            g["net"] += cr - dr
+            g["rows"].append(row)
+
+    for (seg, typ, head, y, mth), g in sorted(unknown.items(), key=lambda kv: (kv[0][3], kv[0][4], kv[0][0], kv[0][1])):
+        mname = f"{calendar.month_name[mth].upper()} {y}"
+        src = f"Upstox {seg}/{typ} {mname} ({len(g['rows'])} rows: {', '.join(map(str, g['rows'][:6]))}" \
+              f"{'...' if len(g['rows']) > 6 else ''})"
+        decided = (decisions or {}).get(src)
+        if decided:  # the user's answer for exactly this group
+            v = Voucher("Journal", min(month_end(date(y, mth, 1)), fy_end), source=src,
+                        narration=f"BEING {typ.upper()} - {head} - AS PER UPSTOX LEDGER FOR {mname} "
+                                  f"({len(g['rows'])} ENTRIES)")
+            v.debit(decided, -g["net"]).credit(broker, -g["net"])
+            if v.entries:
+                res.vouchers.append(v)
+            continue
+        res.doubt(src, month_end(date(y, mth, 1)), head, g["net"], "Dr (out)" if g["net"] < 0 else "Cr (in)",
+                  f"No rule for Segment '{seg}' / Type '{typ}'")
+        res.error(src, f"DOUBTFUL - no rule for {seg} / {typ} ('{head}') - {len(g['rows'])} row(s), net {g['net']} "
+                       "NOT booked.", month_end(date(y, mth, 1)), g["net"])
+    for (ledger, seg, typ, y, mth), g in sorted(rule_months.items(), key=lambda kv: (kv[0][3], kv[0][4])):
+        mname = f"{calendar.month_name[mth].upper()} {y}"
+        v = Voucher("Journal", min(month_end(date(y, mth, 1)), fy_end), source=f"Upstox {seg}/{typ} {mname}",
+                    narration=f"BEING {typ.upper()} CHARGES AS PER UPSTOX LEDGER FOR THE MONTH OF {mname} "
+                              f"({g['rows']} ENTRIES)")
+        v.debit(ledger, -g["net"]).credit(broker, -g["net"])
+        if v.entries:
+            res.vouchers.append(v)
+    if lots is not None:
+        for lot in lots:
+            if not lot.used and fy_start <= lot.sell_date <= fy_end:
+                res.doubt(f"Upstox P&L row {lot.row}", lot.sell_date, f"Sale of {lot.qty} {lot.symbol}", lot.sell_amt,
+                          "Cr (in)", "Sale in the P&L statement has no matching sale in the Upstox ledger")
+                res.error(f"Upstox P&L row {lot.row}", f"DOUBTFUL - P&L sale of {lot.symbol} on {lot.sell_date:%d-%m-%Y} "
+                          "not found in the ledger.", lot.sell_date, lot.sell_amt)
+    res.reports["Upstox sales"] = sale_report
+    res.reports["Upstox FIFO lot check"] = fifo_report
+    res.reports["Upstox fund transfers"] = transfers
 
     report = []
     for (y, mth), m in sorted(fo_months.items()):
@@ -193,3 +333,92 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
 
     res.last_date = last_date
     return res
+
+
+def _sale(r, d, cr, lots, cfg, sale_brok, purchases, fy_start, sale_report, fifo_report, res, src):
+    """Book one EQ sale row from the P&L lots sold that day. Returns (voucher, None) or (None, problem)."""
+    if lots is None:
+        return None, "no realised P&L statement given, so the FIFO cost is unknown"
+    names = _lines(to_text(r.get("stock")))
+    if not names:
+        return None, "Stock name is blank"
+    day = [l for l in lots if l.sell_date == d and not l.used]
+    if not day:
+        return None, f"no sale dated {d:%d-%m-%Y} in the P&L statement - cost unknown"
+    by_sym = defaultdict(list)
+    for l in day:
+        by_sym[l.symbol].append(l)
+    # pair each stock ledger with a P&L symbol: by the Sell Amount written in the ledger, else by name
+    if to_text(r.get("sell_amount")):
+        sells, problem = parse_purchases(r.get("stock"), r.get("sell_amount"))
+        if problem:
+            return None, problem.replace("Buy Amount", "Sell Amount")
+    else:
+        sells = [(n, None) for n in names]
+    pairs = []
+    for name, amt in sells:
+        cands = [s for s, ls in by_sym.items() if amt is None or abs(sum(l.sell_amt for l in ls) - amt) <= 1]
+        named = [s for s in cands if _norm(s) and _norm(s) in _norm(name)]
+        pick = named if len(named) == 1 else cands
+        if len(pick) != 1:
+            return None, (f"can't tell which P&L scrip is '{name}' on {d:%d-%m-%Y} "
+                          f"(P&L has: {', '.join(by_sym)})")
+        pairs.append((name, by_sym.pop(pick[0])))
+    v = Voucher("Journal", d, source=src)
+    narr, tot_sell, tot_cost, tot_pl = [], ZERO, ZERO, ZERO
+    for name, ls in pairs:
+        sell = sum((l.sell_amt for l in ls), ZERO)
+        cost = sum((l.buy_amt for l in ls), ZERO)
+        pl = sum((l.total_pl for l in ls), ZERO)
+        if any(l.buy_amt <= 0 for l in ls):
+            return None, f"Buy Amt (cost) missing in the P&L for {ls[0].symbol}"
+        if any(abs(l.total_pl - (l.sell_amt - l.buy_amt)) > 1 for l in ls):
+            return None, (f"P&L 'Total PL' for {ls[0].symbol} is not Sell Amt - Buy Amt (it may be net of charges) - "
+                          "charges would be counted twice")
+        qty = sum((l.qty for l in ls), ZERO)
+        v.credit(name, cost)
+        tot_sell, tot_cost, tot_pl = tot_sell + sell, tot_cost + cost, tot_pl + pl
+        narr.append(f"{_qty(qty)} {name} SOLD FOR RS. {sell:,.2f}, FIFO COST RS. {cost:,.2f} "
+                    f"({len(ls)} LOT{'S' if len(ls) > 1 else ''} AS PER UPSTOX P&L), "
+                    f"{'PROFIT' if pl >= 0 else 'LOSS'} RS. {abs(pl):,.2f}")
+        # FIFO cross-check: lots bought this FY should match purchases booked from this ledger
+        for bd in sorted({l.buy_date for l in ls if l.buy_date}):
+            lot_amt = sum((l.buy_amt for l in ls if l.buy_date == bd), ZERO)
+            booked = purchases.get((name.lower(), bd))
+            if bd < fy_start:
+                status = "Bought before this FY - cost taken from P&L"
+            elif booked is None:
+                status = "NOT FOUND in ledger purchases"
+            elif lot_amt <= booked + 1:
+                status = "OK" if abs(lot_amt - booked) <= 1 else "OK (part of the purchase)"
+            else:
+                status = "MORE than the purchase booked"
+            if status.startswith(("NOT", "MORE")):
+                res.warn(src, f"FIFO check: {name} lot bought {bd:%d-%m-%Y} cost {lot_amt}: {status}.", d, lot_amt)
+            fifo_report.append({"Sale date": d, "Stock ledger": name, "Buy date": bd, "Lot cost (P&L)": float(lot_amt),
+                                "Purchase booked (ledger)": float(booked) if booked is not None else None,
+                                "Status": status})
+        for l in ls:
+            l.used = True
+    v.credit(cfg.profit_ledger, tot_pl)  # a loss becomes a debit
+    brokerage = money(tot_cost + tot_pl - cr)
+    if brokerage < 0:
+        for _, ls in pairs:
+            for l in ls:
+                l.used = False
+        return None, (f"ledger credit {cr} is MORE than P&L sale value {tot_sell} - brokerage would be negative "
+                      f"({brokerage})")
+    v.debit(cfg.broker_ledger, cr).debit(sale_brok, brokerage)
+    v.narration = ("BEING SALE OF EQUITY SHARES - " + "; ".join(narr)
+                   + f"; BROKERAGE & CHARGES RS. {brokerage:,.2f} (TRADE DATE {d:%d-%m-%Y})")
+    if brokerage > tot_sell * cfg.brokerage_limit_pct / 100:
+        res.warn(src, f"Sale brokerage {brokerage} is more than {cfg.brokerage_limit_pct}% of sale value {tot_sell}.",
+                 d, brokerage)
+    sale_report.append({"Trade date": d, "Stocks": ", ".join(n for n, _ in pairs), "Ledger credit": float(cr),
+                        "P&L sell amount": float(tot_sell), "FIFO cost": float(tot_cost),
+                        "Total PL (gross)": float(tot_pl), "Brokerage (balancing)": float(brokerage)})
+    return v.merged(), None
+
+
+def _qty(q: Decimal) -> str:
+    return str(int(q)) if q == q.to_integral_value() else str(q)
