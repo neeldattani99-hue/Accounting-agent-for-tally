@@ -212,9 +212,9 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
         if rule:
             if rule.get("monthly"):
                 key = (rule["ledger"], seg, typ, d.year, d.month)
-                g = rule_months.setdefault(key, {"net": ZERO, "rows": 0, "narr": narr})
+                g = rule_months.setdefault(key, {"net": ZERO, "rows": [], "narr": narr, "type": to_text(r.get("type"))})
                 g["net"] += cr - dr
-                g["rows"] += 1
+                g["rows"].append(row)
             else:
                 v = Voucher("Journal", d, narration=narr, source=src)
                 v.debit(rule["ledger"], dr - cr).credit(broker, dr - cr)
@@ -291,9 +291,12 @@ def process_upstox(file, fy_start: date, fy_end: date, cfg: UpstoxConfig | None 
                        "NOT booked.", month_end(date(y, mth, 1)), g["net"])
     for (ledger, seg, typ, y, mth), g in sorted(rule_months.items(), key=lambda kv: (kv[0][3], kv[0][4])):
         mname = f"{calendar.month_name[mth].upper()} {y}"
-        v = Voucher("Journal", min(month_end(date(y, mth, 1)), fy_end), source=f"Upstox {seg}/{typ} {mname}",
-                    narration=f"BEING {typ.upper()} CHARGES AS PER UPSTOX LEDGER FOR THE MONTH OF {mname} "
-                              f"({g['rows']} ENTRIES)")
+        rows = g["rows"]  # same source label as the doubtful list, so answers and rules line up
+        src = f"Upstox {seg}/{g['type']} {mname} ({len(rows)} rows: {', '.join(map(str, rows[:6]))}" \
+              f"{'...' if len(rows) > 6 else ''})"
+        v = Voucher("Journal", min(month_end(date(y, mth, 1)), fy_end), source=src,
+                    narration=f"BEING {typ.upper()} - {g['narr'][:55]} - AS PER UPSTOX LEDGER FOR {mname} "
+                              f"({len(rows)} ENTRIES)")
         v.debit(ledger, -g["net"]).credit(broker, -g["net"])
         if v.entries:
             res.vouchers.append(v)

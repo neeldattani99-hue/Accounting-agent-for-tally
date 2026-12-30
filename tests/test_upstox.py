@@ -2,7 +2,7 @@ import io
 from datetime import date
 from decimal import Decimal as D
 
-from tally_agent.upstox import parse_purchases, process_upstox
+from tally_agent.upstox import UpstoxConfig, parse_purchases, process_upstox
 
 FS, FE = date(2026, 4, 1), date(2027, 3, 31)
 
@@ -136,3 +136,15 @@ def test_transfers_skipped_and_unknown_grouped_then_decided():
     v = next(v for v in res2.vouchers if v.date == date(2026, 7, 31))
     assert ent(v) == {"Interest on Delayed Payment": D("25.00"), "RKSV Securities Pvt Ltd (Upstox)": D("-25.00")}
     assert not [x for x in res2.doubtful if "Debit Note" in x["Source"]]
+
+
+def test_type_rule_books_same_voucher_as_a_decision():
+    rule = {"segment": "FO", "type": "Debit Note", "narration_contains": "Cash Shortage",
+            "ledger": "Interest on Delayed Payment", "monthly": True}
+    by_rule = process_upstox(
+        f(SALE_LEDGER, "l.csv"), FS, FE, UpstoxConfig(type_rules=(rule,)), pnl_file=f(PNL, "p.csv"))
+    src = next(x["Source"] for x in run_sales().doubtful if "Debit Note" in x["Source"])
+    by_decision = run_sales(decisions={src: "Interest on Delayed Payment"})
+    pick = lambda res: next(v for v in res.vouchers if v.date == date(2026, 7, 31))
+    assert (pick(by_rule).source, pick(by_rule).narration, ent(pick(by_rule))) == \
+           (pick(by_decision).source, pick(by_decision).narration, ent(pick(by_decision)))

@@ -1,6 +1,11 @@
 """Run one client's year-end files from a client folder.
 
     python run_client.py clients/<client-folder>
+    python run_client.py clients/<client-folder> --test-rules
+
+--test-rules runs WITHOUT decisions.xlsx (as if no answers had been given), writes nothing to output/,
+and reports how many entries would be doubtful and whether, for every row answered in decisions.xlsx,
+the mapping rules give the same ledger the user chose.
 
 The folder holds:
     client.json      settings (ledger names, FY, which files) - see clients/_template/client.json
@@ -79,7 +84,31 @@ def transfer_check(up_res: Result, bank_vouchers, broker: str, have_bank: bool) 
     return rows
 
 
-def main(folder: str) -> int:
+def report_rule_test(parts, answers: dict) -> int:
+    booked = {}  # source -> set of ledgers in its voucher
+    for _, res in parts:
+        for v in res.vouchers:
+            booked.setdefault(v.source, set()).update(e.ledger for e in v.entries)
+    doubtful = [x for _, res in parts for x in res.doubtful]
+    same = wrong = still = 0
+    for src, led in answers.items():
+        if src in booked:
+            if led in booked[src]:
+                same += 1
+            else:
+                wrong += 1
+                print(f"  !! RULE DISAGREES: {src}: you chose '{led}', rules gave {sorted(booked[src])}")
+        else:
+            still += 1
+    print(f"Rule test (decisions.xlsx ignored): {len(doubtful)} doubtful in total")
+    for label, res in parts:
+        print(f"  {label:45s} doubtful {len(res.doubtful):3d}")
+    print(f"  Of {len(answers)} answered entries: {same} now booked by rules to the SAME ledger, "
+          f"{still} still doubtful, {wrong} booked to a DIFFERENT ledger")
+    return 1 if wrong else 0
+
+
+def main(folder: str, test_rules: bool = False) -> int:
     folder = Path(folder)
     cfg = json.loads((folder / "client.json").read_text(encoding="utf-8"))
     y = int(cfg["fy"][:4])
@@ -90,7 +119,8 @@ def main(folder: str) -> int:
     company = cfg.get("company") or None
     rules = load_mapping(folder / cfg.get("mapping", "mapping.csv")) if (folder / cfg.get("mapping", "mapping.csv")).exists() else []
     parts: list[tuple[str, Result]] = []
-    decisions = load_decisions(folder / cfg.get("decisions", "decisions.xlsx"))
+    answers = load_decisions(folder / cfg.get("decisions", "decisions.xlsx"))
+    decisions = {} if test_rules else answers
 
     # loans first: the bank statements need them to split EMIs
     loan_holder, bank_scheds = Result(), []
@@ -136,6 +166,9 @@ def main(folder: str) -> int:
         if partial.vouchers or partial.doubtful:
             parts.append((f"Upstox_{cutoff + timedelta(days=1):%d%b%y}_onwards_PARTIAL_HOLD", partial))
 
+    if test_rules:
+        return report_rule_test(parts, answers)
+
     all_doubtful = []
     print(f"Client: {cfg['client']}  FY {cfg['fy']}  ->  {out}")
     for label, res in parts:
@@ -158,7 +191,8 @@ def main(folder: str) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if len(args) != 1:
         raise SystemExit(__doc__)
     pd.set_option("display.width", 200)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(args[0], test_rules="--test-rules" in sys.argv))

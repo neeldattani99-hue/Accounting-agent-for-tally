@@ -29,6 +29,20 @@ and saves it in the client folder as `decisions.xlsx`. Each answer applies to **
 general rule needs the user's word (then add it to mapping.csv). Until the doubtful list is cleared, advise the
 user to wait before importing, so the client's vouchers go into Tally once, not twice.
 
+**Learning rules from answers (after a client's doubtful list is cleared):**
+1. Analyse the answers: party per entry (normalise spellings of the same person), why it was doubtful
+   (new party / narration unclear / only a suggestion or several ledgers possible / amount-date mismatch).
+2. A party becomes a `sure` rule only if the user gave it the **same ledger every time** on **at least 2
+   different dates**. One-time entries, a same-day payment + reversal, parties given different ledgers, unclear
+   narrations, and ledgers whose name changes yearly (e.g. contains an A.Y.) do NOT become sure rules. Parties
+   given different ledgers may get a `doubtful` rule as a hint (it never books).
+3. Anchor patterns so they can't catch other rows: account/IFSC + name for transfers
+   (`SBIN0001234-RAHUL SHARMA`-style), the transfer type for gifts/loans, never a bare first name — UPI remarks
+   often carry family names. Recurring broker items go in client.json `type_rules`, not mapping.csv.
+4. Prove it: `python run_client.py clients/<name> --test-rules` reruns with decisions.xlsx ignored. It must
+   report **0 booked to a DIFFERENT ledger**; report the new doubtful count. Then a normal run must give the same
+   vouchers as before.
+
 When you, Claude, think you know the ledger but the user hasn't confirmed it: add it as a `doubtful` rule
 (suggestion only), never as `sure`. Promote a rule to `sure` only when the user has labelled such rows or
 confirmed it. Write who/what confirmed it in `notes`.
